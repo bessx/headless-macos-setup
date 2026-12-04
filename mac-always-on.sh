@@ -76,7 +76,6 @@ printf '%s (%s) | %s | AC profile + system-wide sleep\n' "$(/bin/hostname)" "$mo
 policy='system|SleepDisabled|disablesleep|1|required|Block system sleep across power sources.
 ac|sleep|sleep|0|required|Disable automatic system sleep after inactivity.
 ac|standby|standby|0|optional|Disable the deeper standby state after sleep.
-ac|powernap|powernap|0|optional|Disable periodic background work while asleep.
 ac|displaysleep|displaysleep|10|required|Turn off the display after 10 idle minutes.
 ac|disksleep|disksleep|0|optional|Disable the disk spin-down timer.
 ac|autorestartatconnect|autorestartatconnect|0|optional|Avoid starting just because AC is connected.
@@ -119,6 +118,7 @@ while IFS='|' read -r key description; do
     printf 'INFO    %-25s %-20s %s\n' "$key" "$current" "$description"
 done <<'SLEEP_INFO'
 Sleep On Power Button|Preference for a brief power-button press to request sleep.
+powernap|Allows periodic background work during sleep when enabled.
 SleepServices|Background maintenance services associated with sleep.
 networkoversleep|Affects how shared network services appear during sleep.
 SLEEP_INFO
