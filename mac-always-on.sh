@@ -270,13 +270,6 @@ if [ "$drift" -eq 0 ]; then
     fi
     printf 'macOS factory reset command: sudo pmset restoredefaults\n'
     printf 'This resets the broader power configuration and may affect remote availability.\n'
-    printf 'Type RESET to run it, or press Enter to leave settings as they are: '
-    IFS= read -r answer </dev/tty || die 'No terminal available for confirmation.'
-    if [ "$answer" = RESET ]; then
-        authenticate
-        "${run_as_root[@]}" "$pmset" restoredefaults </dev/null || die 'macOS rejected the reset.'
-        "$pmset" -g
-    fi
     exit 0
 fi
 if [ "$mode" = check ]; then
