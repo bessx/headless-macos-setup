@@ -1,6 +1,6 @@
 #!/bin/bash
 # Download and run from GitHub on the target Mac or in its SSH session:
-# script=$(curl -fsSL https://raw.githubusercontent.com/bessx/headless-macos-setup/main/mac-always-on.sh) && /bin/bash -c "$script"
+# curl -fsSL https://raw.githubusercontent.com/bessx/headless-macos-setup/main/mac-always-on.sh | /bin/bash
 
 # Shared power policy for desktop Macs. Run locally on the target Mac.
 # Run this file on the target Mac:
