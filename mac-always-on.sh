@@ -137,35 +137,7 @@ fi
 printf '\nAvailable power profiles'
 printf '  %s' "${available_profiles[@]}"
 printf '\n'
-if [ -z "$ups" ]; then
-    printf 'No separate UPS profile reported.\n'
-fi
-
 target_profiles=(System "${available_profiles[@]}")
-if [ "$mode" = interactive ]; then
-    printf '\n1) System-wide sleep block and all available profiles\n'
-    for index in "${!available_profiles[@]}"; do
-        printf '%s) %s profile only\n' "$((index + 2))" "${available_profiles[$index]}"
-    done
-    printf 'q) Quit\n'
-    while true; do
-        printf 'Choose scope [1]: '
-        IFS= read -r choice </dev/tty || die 'No terminal available for the scope prompt.'
-        case "${choice:-1}" in
-            1) break ;;
-            2) target_profiles=(AC); break ;;
-            3)
-                if [ -n "$ups" ]; then
-                    target_profiles=(UPS)
-                    break
-                fi
-                printf 'The UPS profile is unavailable.\n'
-                ;;
-            [qQ]) printf 'No changes applied.\n'; exit 0 ;;
-            *) printf 'Choose a displayed option.\n' ;;
-        esac
-    done
-fi
 
 printf '\nRecommended settings\n'
 report_policy CHANGE
@@ -201,27 +173,136 @@ else
     printf 'Power schedule unavailable.\n' >&2
 fi
 
+snapshot=/var/db/headless-macos-setup.rollback
+run_as_root=()
+
+authenticate() {
+    if [ "$EUID" -ne 0 ]; then
+        /usr/bin/sudo -v </dev/tty || die 'Could not obtain administrator privileges.'
+        run_as_root=(/usr/bin/sudo -n)
+    fi
+}
+
+confirm() {
+    printf '%s [y/N] ' "$1"
+    IFS= read -r answer </dev/tty || die 'No terminal available for confirmation.'
+    case "$answer" in
+        [yY]|[yY][eE][sS]) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+capture_snapshot() {
+    for profile in "${target_profiles[@]}"; do
+        select_profile "$profile"
+        while IFS='|' read -r row_scope key arg want support description; do
+            [ "$row_scope" = "$scope" ] || continue
+            current=$(value_of "$key" "$settings")
+            if [ "$profile" = System ]; then
+                current=${current:-0}
+            fi
+            [ -n "$current" ] || continue
+            printf '%s|%s|%s\n' "$profile" "$arg" "$current"
+        done <<< "$policy"
+    done
+}
+
+save_snapshot() {
+    previous=$(capture_snapshot) || die 'Could not capture existing power settings.'
+    temp_snapshot=$("${run_as_root[@]}" /usr/bin/mktemp "${snapshot}.XXXXXX") ||
+        die 'Could not create a rollback snapshot.'
+    if ! printf '%s\n' "$previous" | "${run_as_root[@]}" /usr/bin/tee "$temp_snapshot" >/dev/null ||
+       ! "${run_as_root[@]}" /bin/mv -f "$temp_snapshot" "$snapshot"; then
+        "${run_as_root[@]}" /bin/rm -f "$temp_snapshot"
+        die 'Could not save a rollback snapshot.'
+    fi
+}
+
+restore_snapshot() {
+    previous=$("${run_as_root[@]}" /bin/cat "$snapshot") || die 'Could not read the rollback snapshot.'
+    # Look up saved values through the current policy. The snapshot is data only.
+    if [[ "$previous" == *$'\nUPS|'* ]] && [ -z "$ups" ]; then
+        die 'Reconnect the UPS before restoring its saved settings.'
+    fi
+
+    failed=0
+    for profile in "${target_profiles[@]}"; do
+        while IFS='|' read -r row_scope key arg want support description; do
+            select_profile "$profile"
+            [ "$row_scope" = "$scope" ] || continue
+            saved=$(printf '%s\n' "$previous" | /usr/bin/awk -F '|' \
+                -v profile="$profile" -v arg="$arg" '$1 == profile && $2 == arg && $3 ~ /^[0-9]+$/ { print $3; exit }')
+            [ -n "$saved" ] || continue
+            current=$(value_of "$key" "$settings")
+            [ "$profile" != System ] || current=${current:-0}
+            [ "$current" != "$saved" ] || continue
+            printf 'Restoring %s to %s (%s)\n' "$key" "$saved" "$profile"
+            if ! "${run_as_root[@]}" "$pmset" "$flag" "$arg" "$saved" </dev/null; then
+                failed=1
+            fi
+            refresh
+        done <<< "$policy"
+    done
+    verified=$(capture_snapshot)
+    if [ "$failed" -ne 0 ] || ! printf '%s\n' "$previous" | /usr/bin/awk -v actual="$verified" '
+        BEGIN { count=split(actual, rows, "\n"); for (i=1; i<=count; i++) found[rows[i]]=1 }
+        !($0 in found) { missing=1 }
+        END { exit missing }
+    '; then
+        printf 'CHECK: Full rollback could not be verified. The snapshot was kept.\n'
+        exit 1
+    fi
+    "${run_as_root[@]}" /bin/rm "$snapshot" || die 'Restored settings, but could not remove the snapshot.'
+    printf 'Restored and verified the saved power settings.\n'
+}
+
 if [ "$drift" -eq 0 ]; then
     printf '\nNo managed settings need changing.\n'
+    [ "$mode" = interactive ] || exit 0
+    if [ -f "$snapshot" ]; then
+        if confirm 'Restore managed settings saved before the last apply?'; then
+            authenticate
+            restore_snapshot
+            exit 0
+        fi
+    else
+        printf 'No rollback snapshot was saved by this script on this Mac.\n'
+    fi
+    printf 'macOS factory reset command: sudo pmset restoredefaults\n'
+    printf 'This resets the broader power configuration and may affect remote availability.\n'
+    printf 'Type RESET to run it, or press Enter to leave settings as they are: '
+    IFS= read -r answer </dev/tty || die 'No terminal available for confirmation.'
+    if [ "$answer" = RESET ]; then
+        authenticate
+        "${run_as_root[@]}" "$pmset" restoredefaults </dev/null || die 'macOS rejected the reset.'
+        "$pmset" -g
+    fi
     exit 0
 fi
 if [ "$mode" = check ]; then
     exit 1
 fi
 
-run_as_root=()
 if [ "$mode" = interactive ]; then
-    printf '\nApply the recommended changes? [y/N] '
-    IFS= read -r answer </dev/tty || die 'No terminal available for the approval prompt.'
-    case "$answer" in
-        [yY]|[yY][eE][sS]) ;;
-        *) printf 'No changes applied.\n'; exit 0 ;;
-    esac
-    if [ "$EUID" -ne 0 ]; then
-        /usr/bin/sudo -v </dev/tty || die 'Could not obtain administrator privileges.'
-        run_as_root=(/usr/bin/sudo -n)
+    if [ -f "$snapshot" ]; then
+        printf '\nApply the recommended changes? [y/N, r to restore the last snapshot] '
+        IFS= read -r answer </dev/tty || die 'No terminal available for confirmation.'
+        case "$answer" in
+            [rR])
+                confirm 'Restore the saved power settings?' || exit 0
+                authenticate
+                restore_snapshot
+                exit 0
+                ;;
+            [yY]|[yY][eE][sS]) ;;
+            *) printf 'No changes applied.\n'; exit 0 ;;
+        esac
+    else
+        confirm 'Apply the recommended changes?' || { printf 'No changes applied.\n'; exit 0; }
     fi
+    authenticate
 fi
+save_snapshot
 
 for profile in "${target_profiles[@]}"; do
     while IFS='|' read -r row_scope key arg want support description; do
