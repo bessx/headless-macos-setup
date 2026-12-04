@@ -31,14 +31,22 @@ if [ "$mode" = apply ] && [ "$EUID" -ne 0 ]; then
 fi
 
 pmset=/usr/bin/pmset
+profile_settings() {
+    printf '%s\n' "$profiles" | /usr/bin/awk -v heading="$1 Power:" '
+        {
+            line=$0
+            gsub(/^[[:space:]]+|[[:space:]]+$/, "", line)
+            if (line ~ /:$/) inside=(line == heading)
+            else if (inside) print $0
+        }
+    '
+}
+
 refresh() {
     live=$("$pmset" -g) || die 'Could not read live power settings.'
     profiles=$("$pmset" -g custom) || die 'Could not read power profiles.'
-    ac=$(printf '%s\n' "$profiles" | /usr/bin/awk '
-        /^[[:space:]]*AC Power:[[:space:]]*$/ { inside=1; next }
-        /^[[:space:]]*[^[:space:]].*:[[:space:]]*$/ { inside=0 }
-        inside { print }
-    ')
+    ac=$(profile_settings AC)
+    ups=$(profile_settings UPS)
     [ -n "$ac" ] || die 'No AC Power profile found.'
 }
 
@@ -69,44 +77,65 @@ if [[ "$model" == MacBook* ]] ||
    '; then
     die 'This profile is for desktop Macs. Battery Power profile detected.'
 fi
-printf '%s (%s) | %s | AC profile + system-wide sleep\n' "$(/bin/hostname)" "$model" "$mode"
+printf '%s (%s) | %s | system-wide sleep + detected power profiles\n' "$(/bin/hostname)" "$model" "$mode"
 
 # Order matters for the desired power recovery policy: disable startup on
 # every AC connection first, then enable startup after power failure.
 policy='system|SleepDisabled|disablesleep|1|required|Block system sleep across power sources.
-ac|sleep|sleep|0|required|Disable automatic system sleep after inactivity.
-ac|standby|standby|0|optional|Disable the deeper standby state after sleep.
-ac|displaysleep|displaysleep|10|required|Turn off the display after 10 idle minutes.
-ac|disksleep|disksleep|0|optional|Disable the disk spin-down timer.
-ac|autorestartatconnect|autorestartatconnect|0|optional|Avoid starting just because AC is connected.
-ac|autorestart|autorestart|1|required|Start again after a power failure.
-ac|womp|womp|1|optional|Allow network wake on supported hardware.
-ac|ttyskeepawake|ttyskeepawake|1|optional|Prevent idle sleep during active terminal sessions.
-ac|tcpkeepalive|tcpkeepalive|1|optional|Allow TCP keepalives during sleep.
-ac|powermode|powermode|2|optional|Use High Power Mode on supported Macs.'
+profile|sleep|sleep|0|required|Disable automatic system sleep after inactivity.
+profile|standby|standby|0|optional|Disable the deeper standby state after sleep.
+profile|displaysleep|displaysleep|10|required|Turn off the display after 10 idle minutes.
+profile|disksleep|disksleep|0|optional|Disable the disk spin-down timer.
+profile|autorestartatconnect|autorestartatconnect|0|optional|Avoid starting just because AC is connected.
+profile|autorestart|autorestart|1|required|Start again after a power failure.
+profile|womp|womp|1|optional|Allow network wake on supported hardware.
+profile|ttyskeepawake|ttyskeepawake|1|optional|Prevent idle sleep during active terminal sessions.
+profile|tcpkeepalive|tcpkeepalive|1|optional|Allow TCP keepalives during sleep.
+profile|powermode|powermode|2|optional|Use High Power Mode on supported Macs.'
 
-current_value() {
-    if [ "$1" = system ]; then
-        value_of "$2" "$live"
-    else
-        value_of "$2" "$ac"
-    fi
+select_profile() {
+    case "$1" in
+        System) scope=system; settings=$live; flag=-a ;;
+        AC) scope=profile; settings=$ac; flag=-c ;;
+        UPS) scope=profile; settings=$ups; flag=-u ;;
+    esac
+}
+
+optional_on_profile() {
+    [ "$2" = optional ] || [ "$1" = UPS ]
 }
 
 report_policy() {
     drift=0
-    while IFS='|' read -r scope key arg want support description; do
-        current=$(current_value "$scope" "$key")
-        if [ "$current" = "$want" ]; then
-            printf 'OK      %-25s %-20s %s\n' "$key" "$want" "$description"
-        elif [ -z "$current" ] && [ "$support" = optional ]; then
-            printf 'SKIP    %-25s %-20s %s\n' "$key" 'Not reported' "$description"
-        else
-            printf '%-7s %-25s %-20s %s\n' "$1" "$key" "${current:-not reported} -> $want" "$description"
+    for profile in "${target_profiles[@]}"; do
+        select_profile "$profile"
+        printf '\n%s\n' "$profile"
+        if [ "$profile" = UPS ] && [ -z "$settings" ]; then
+            printf 'CHECK   UPS profile disappeared. Reconnect the UPS and rerun.\n'
             drift=1
+            continue
         fi
-    done <<< "$policy"
+        while IFS='|' read -r row_scope key arg want support description; do
+            [ "$row_scope" = "$scope" ] || continue
+            current=$(value_of "$key" "$settings")
+            if [ "$current" = "$want" ]; then
+                printf 'OK      %-25s %-20s %s\n' "$key" "$want" "$description"
+            elif [ -z "$current" ] && optional_on_profile "$profile" "$support"; then
+                printf 'SKIP    %-25s %-20s %s\n' "$key" 'Not reported' "$description"
+            else
+                printf '%-7s %-25s %-20s %s\n' "$1" "$key" "${current:-not reported} -> $want" "$description"
+                drift=1
+            fi
+        done <<< "$policy"
+    done
 }
+
+target_profiles=(System AC)
+if [ -n "$ups" ]; then
+    target_profiles+=(UPS)
+else
+    printf 'No separate UPS profile reported.\n'
+fi
 
 printf '\nRecommended settings\n'
 report_policy CHANGE
@@ -164,18 +193,25 @@ if [ "$mode" = interactive ]; then
     fi
 fi
 
-while IFS='|' read -r scope key arg want support description; do
-    current=$(current_value "$scope" "$key")
-    [ "$current" = "$want" ] && continue
-    [ -z "$current" ] && [ "$support" = optional ] && continue
-    flag=-c
-    [ "$scope" = system ] && flag=-a
-    printf 'Setting %s to %s\n' "$key" "$want"
-    if ! "${run_as_root[@]}" "$pmset" "$flag" "$arg" "$want" </dev/null; then
-        printf 'WARNING: pmset rejected %s. See verification below.\n' "$arg" >&2
-    fi
-    refresh
-done <<< "$policy"
+for profile in "${target_profiles[@]}"; do
+    while IFS='|' read -r row_scope key arg want support description; do
+        select_profile "$profile"
+        [ "$row_scope" = "$scope" ] || continue
+        if [ "$profile" = UPS ] && [ -z "$settings" ]; then
+            die 'The UPS profile disappeared during apply. Reconnect the UPS and rerun.'
+        fi
+        current=$(value_of "$key" "$settings")
+        [ "$current" = "$want" ] && continue
+        if [ -z "$current" ] && optional_on_profile "$profile" "$support"; then
+            continue
+        fi
+        printf 'Setting %s to %s (%s)\n' "$key" "$want" "$profile"
+        if ! "${run_as_root[@]}" "$pmset" "$flag" "$arg" "$want" </dev/null; then
+            printf 'WARNING: pmset rejected %s for %s. See verification below.\n' "$arg" "$profile" >&2
+        fi
+        refresh
+    done <<< "$policy"
+done
 
 printf '\nVerified settings\n'
 report_policy CHECK
