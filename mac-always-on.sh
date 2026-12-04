@@ -73,18 +73,18 @@ printf '%s (%s) | %s | AC profile + system-wide sleep\n' "$(/bin/hostname)" "$mo
 
 # Order matters for the desired power recovery policy: disable startup on
 # every AC connection first, then enable startup after power failure.
-policy='system|SleepDisabled|disablesleep|1|required
-ac|sleep|sleep|0|required
-ac|standby|standby|0|optional
-ac|powernap|powernap|0|optional
-ac|displaysleep|displaysleep|10|required
-ac|disksleep|disksleep|0|optional
-ac|autorestartatconnect|autorestartatconnect|0|optional
-ac|autorestart|autorestart|1|required
-ac|womp|womp|1|optional
-ac|ttyskeepawake|ttyskeepawake|1|optional
-ac|tcpkeepalive|tcpkeepalive|1|optional
-ac|powermode|powermode|2|optional'
+policy='system|SleepDisabled|disablesleep|1|required|Block system sleep across power sources.
+ac|sleep|sleep|0|required|Disable automatic system sleep after inactivity.
+ac|standby|standby|0|optional|Disable the deeper standby state after sleep.
+ac|powernap|powernap|0|optional|Disable periodic background work while asleep.
+ac|displaysleep|displaysleep|10|required|Turn off the display after 10 idle minutes.
+ac|disksleep|disksleep|0|optional|Disable the disk spin-down timer.
+ac|autorestartatconnect|autorestartatconnect|0|optional|Avoid starting just because AC is connected.
+ac|autorestart|autorestart|1|required|Start again after a power failure.
+ac|womp|womp|1|optional|Allow network wake on supported hardware.
+ac|ttyskeepawake|ttyskeepawake|1|optional|Prevent idle sleep during active terminal sessions.
+ac|tcpkeepalive|tcpkeepalive|1|optional|Allow TCP keepalives during sleep.
+ac|powermode|powermode|2|optional|Use High Power Mode on supported Macs.'
 
 current_value() {
     if [ "$1" = system ]; then
@@ -96,14 +96,14 @@ current_value() {
 
 report_policy() {
     drift=0
-    while IFS='|' read -r scope key arg want support; do
+    while IFS='|' read -r scope key arg want support description; do
         current=$(current_value "$scope" "$key")
         if [ "$current" = "$want" ]; then
-            printf 'OK      %-25s %s\n' "$key" "$want"
+            printf 'OK      %-25s %-20s %s\n' "$key" "$want" "$description"
         elif [ -z "$current" ] && [ "$support" = optional ]; then
-            printf 'SKIP    %-25s not reported in the AC profile\n' "$key"
+            printf 'SKIP    %-25s %-20s %s\n' "$key" 'Not reported' "$description"
         else
-            printf '%-7s %-25s %s -> %s\n' "$1" "$key" "${current:-not reported}" "$want"
+            printf '%-7s %-25s %-20s %s\n' "$1" "$key" "${current:-not reported} -> $want" "$description"
             drift=1
         fi
     done <<< "$policy"
@@ -112,9 +112,20 @@ report_policy() {
 printf '\nRecommended settings\n'
 report_policy CHANGE
 
+printf '\nOther sleep settings reported by macOS\n'
+while IFS='|' read -r key description; do
+    current=$(value_of "$key" "$live")
+    [ -n "$current" ] || continue
+    printf 'INFO    %-25s %-20s %s\n' "$key" "$current" "$description"
+done <<'SLEEP_INFO'
+Sleep On Power Button|Preference for a brief power-button press to request sleep.
+SleepServices|Background maintenance services associated with sleep.
+networkoversleep|Affects how shared network services appear during sleep.
+SLEEP_INFO
+
 button=$(value_of 'Sleep On Power Button' "$live")
 if [ "$button" = 1 ]; then
-    printf 'REVIEW  Sleep On Power Button is 1. Confirm brief-press behavior in person.\n'
+    printf 'REVIEW  Confirm brief power-button behavior in person.\n'
 fi
 
 printf '\nSleep/wake counters since boot and scheduled power events\n'
@@ -153,7 +164,7 @@ if [ "$mode" = interactive ]; then
     fi
 fi
 
-while IFS='|' read -r scope key arg want support; do
+while IFS='|' read -r scope key arg want support description; do
     current=$(current_value "$scope" "$key")
     [ "$current" = "$want" ] && continue
     [ -z "$current" ] && [ "$support" = optional ] && continue
