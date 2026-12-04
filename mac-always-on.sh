@@ -130,11 +130,41 @@ report_policy() {
     done
 }
 
-target_profiles=(System AC)
+available_profiles=(AC)
 if [ -n "$ups" ]; then
-    target_profiles+=(UPS)
-else
+    available_profiles+=(UPS)
+fi
+printf '\nAvailable power profiles'
+printf '  %s' "${available_profiles[@]}"
+printf '\n'
+if [ -z "$ups" ]; then
     printf 'No separate UPS profile reported.\n'
+fi
+
+target_profiles=(System "${available_profiles[@]}")
+if [ "$mode" = interactive ]; then
+    printf '\n1) System-wide sleep block and all available profiles\n'
+    for index in "${!available_profiles[@]}"; do
+        printf '%s) %s profile only\n' "$((index + 2))" "${available_profiles[$index]}"
+    done
+    printf 'q) Quit\n'
+    while true; do
+        printf 'Choose scope [1]: '
+        IFS= read -r choice </dev/tty || die 'No terminal available for the scope prompt.'
+        case "${choice:-1}" in
+            1) break ;;
+            2) target_profiles=(AC); break ;;
+            3)
+                if [ -n "$ups" ]; then
+                    target_profiles=(UPS)
+                    break
+                fi
+                printf 'The UPS profile is unavailable.\n'
+                ;;
+            [qQ]) printf 'No changes applied.\n'; exit 0 ;;
+            *) printf 'Choose a displayed option.\n' ;;
+        esac
+    done
 fi
 
 printf '\nRecommended settings\n'
